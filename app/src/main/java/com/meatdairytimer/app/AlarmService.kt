@@ -19,6 +19,9 @@ class AlarmService : Service() {
         const val CHANNEL_ID = "meat_dairy_alarm_channel"
         const val NOTIF_ID = 2001
         const val ACTION_STOP = "com.meatdairytimer.app.ACTION_STOP"
+        const val ACTION_STOPPED_BROADCAST = "com.meatdairytimer.app.ACTION_ALARM_STOPPED"
+        @Volatile
+        var isRinging: Boolean = false
     }
 
     private var mediaPlayer: MediaPlayer? = null
@@ -29,7 +32,10 @@ class AlarmService : Service() {
             return START_NOT_STICKY
         }
 
-        val label = intent?.getStringExtra("meal_label") ?: "בשר"
+        isRinging = true
+        TimerPrefs.setRinging(this, true)
+
+        val label = intent?.getStringExtra("meal_label") ?: TimerPrefs.getLabel(this)
         createChannel()
 
         val stopIntent = Intent(this, AlarmService::class.java).apply {
@@ -42,7 +48,9 @@ class AlarmService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val openIntent = Intent(this, MainActivity::class.java)
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            this.flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
         val openPi = PendingIntent.getActivity(
             this,
             2,
@@ -67,6 +75,7 @@ class AlarmService : Service() {
     }
 
     private fun startAlarmSound() {
+        if (mediaPlayer != null) return
         try {
             val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
                 ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
@@ -87,12 +96,15 @@ class AlarmService : Service() {
     }
 
     private fun stopAlarmAndService() {
+        isRinging = false
+        TimerPrefs.clearTimer(this)
         try {
             mediaPlayer?.stop()
             mediaPlayer?.release()
         } catch (_: Exception) {
         }
         mediaPlayer = null
+        sendBroadcast(Intent(ACTION_STOPPED_BROADCAST).setPackage(packageName))
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -112,7 +124,13 @@ class AlarmService : Service() {
     }
 
     override fun onDestroy() {
-        stopAlarmAndService()
+        isRinging = false
+        try {
+            mediaPlayer?.stop()
+            mediaPlayer?.release()
+        } catch (_: Exception) {
+        }
+        mediaPlayer = null
         super.onDestroy()
     }
 

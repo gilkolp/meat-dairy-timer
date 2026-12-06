@@ -1,7 +1,10 @@
 package com.meatdairytimer.app
 
 import android.Manifest
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.Color
@@ -29,6 +32,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvCountdown: TextView
     private lateinit var tvMealSub: TextView
     private lateinit var tvFinishTime: TextView
+    private lateinit var tvAlarmEcho: TextView
     private lateinit var tvChickenBadge: TextView
     private lateinit var tvChickenSub: TextView
     private lateinit var tvBeefBadge: TextView
@@ -36,7 +40,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvOffsetBadge: TextView
     private lateinit var alarmBanner: LinearLayout
     private lateinit var panelEditTimes: LinearLayout
-    private lateinit var btnPauseResume: Button
+    private lateinit var btnTurnOffTimer: Button
 
     private lateinit var etChickenHours: EditText
     private lateinit var etChickenMins: EditText
@@ -50,6 +54,12 @@ class MainActivity : AppCompatActivity() {
     private var countDownTimer: CountDownTimer? = null
     private lateinit var offsetButtons: List<Pair<Button, Int>>
 
+    private val alarmStoppedReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            showIdleUi()
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
@@ -60,6 +70,7 @@ class MainActivity : AppCompatActivity() {
         tvCountdown = findViewById(R.id.tvCountdown)
         tvMealSub = findViewById(R.id.tvMealSub)
         tvFinishTime = findViewById(R.id.tvFinishTime)
+        tvAlarmEcho = findViewById(R.id.tvAlarmEcho)
         tvChickenBadge = findViewById(R.id.tvChickenBadge)
         tvChickenSub = findViewById(R.id.tvChickenSub)
         tvBeefBadge = findViewById(R.id.tvBeefBadge)
@@ -67,7 +78,7 @@ class MainActivity : AppCompatActivity() {
         tvOffsetBadge = findViewById(R.id.tvOffsetBadge)
         alarmBanner = findViewById(R.id.alarmBanner)
         panelEditTimes = findViewById(R.id.panelEditTimes)
-        btnPauseResume = findViewById(R.id.btnPauseResume)
+        btnTurnOffTimer = findViewById(R.id.btnTurnOffTimer)
 
         etChickenHours = findViewById(R.id.etChickenHours)
         etChickenMins = findViewById(R.id.etChickenMins)
@@ -136,44 +147,54 @@ class MainActivity : AppCompatActivity() {
         }
         updateOffsetButtonsUi()
 
-        btnPauseResume.setOnClickListener {
-            val endMs = TimerPrefs.getEndTimeMs(this)
-            val pausedRem = TimerPrefs.getPausedRemainingMs(this)
-            if (endMs > System.currentTimeMillis()) {
-                pauseActiveTimer(endMs)
-            } else if (pausedRem > 0L) {
-                resumePausedTimer(pausedRem)
-            }
-        }
-
-        findViewById<Button>(R.id.btnCancel).setOnClickListener {
-            cancelTimer()
+        btnTurnOffTimer.setOnClickListener {
+            turnOffTimerAndAlarm()
         }
 
         findViewById<Button>(R.id.btnBannerStop).setOnClickListener {
-            stopService(Intent(this, AlarmService::class.java))
-            alarmBanner.visibility = View.GONE
-            showIdleUi()
+            turnOffTimerAndAlarm()
         }
 
         findViewById<Button>(R.id.btnBannerSnooze).setOnClickListener {
-            stopService(Intent(this, AlarmService::class.java))
+            stopAlarmServiceOnly()
             alarmBanner.visibility = View.GONE
             startWaitTimer(5 * 60_000L, "custom", "נודניק (5 דק׳)")
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        val filter = IntentFilter(AlarmService.ACTION_STOPPED_BROADCAST)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(alarmStoppedReceiver, filter, RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(alarmStoppedReceiver, filter)
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        try {
+            unregisterReceiver(alarmStoppedReceiver)
+        } catch (_: Exception) {
         }
     }
 
     override fun onResume() {
         super.onResume()
         val endMs = TimerPrefs.getEndTimeMs(this)
-        val pausedRem = TimerPrefs.getPausedRemainingMs(this)
         val totalMs = TimerPrefs.getTotalMs(this)
         val mealType = TimerPrefs.getMealType(this)
         val label = TimerPrefs.getLabel(this)
+        val ringing = AlarmService.isRinging || TimerPrefs.isRinging(this)
 
         when {
+            ringing -> showDoneUi(endMs, label)
             endMs > System.currentTimeMillis() -> showRunningUi(endMs, totalMs, mealType, label)
-            pausedRem > 0L -> showPausedUi(pausedRem, totalMs, label)
+            endMs > 0L && endMs <= System.currentTimeMillis() -> {
+                // Timer finished while app was closed, keep finish time visible
+                showDoneUi(endMs, label)
+            }
             else -> showIdleUi()
         }
     }
@@ -216,16 +237,17 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startWaitTimer(durationMs: Long, mealType: String, label: String) {
-        stopService(Intent(this, AlarmService::class.java))
+        stopAlarmServiceOnly()
         alarmBanner.visibility = View.GONE
 
         val offsetMs = if (mealType == "custom") 0L else offsetMinutes * 60_000L
         val endMs = System.currentTimeMillis() + durationMs - offsetMs
 
         if (endMs <= System.currentTimeMillis()) {
-            TimerPrefs.clearTimer(this)
-            AlarmScheduler.schedule(this, System.currentTimeMillis() + 500L, label)
-            showDoneUi()
+            TimerPrefs.saveRunningTimer(this, System.currentTimeMillis(), durationMs, mealType, label)
+            TimerPrefs.setRinging(this, true)
+            AlarmScheduler.schedule(this, System.currentTimeMillis() + 300L, label)
+            showDoneUi(System.currentTimeMillis(), label)
             return
         }
 
@@ -234,38 +256,33 @@ class MainActivity : AppCompatActivity() {
         showRunningUi(endMs, durationMs, mealType, label)
     }
 
-    private fun pauseActiveTimer(endMs: Long) {
-        countDownTimer?.cancel()
-        AlarmScheduler.cancel(this)
-        val rem = (endMs - System.currentTimeMillis()).coerceAtLeast(0L)
-        val totalMs = TimerPrefs.getTotalMs(this)
-        val mealType = TimerPrefs.getMealType(this)
-        val label = TimerPrefs.getLabel(this)
-        TimerPrefs.savePausedTimer(this, rem, totalMs, mealType, label)
-        showPausedUi(rem, totalMs, label)
+    private fun stopAlarmServiceOnly() {
+        val stopIntent = Intent(this, AlarmService::class.java).apply {
+            action = AlarmService.ACTION_STOP
+        }
+        stopService(stopIntent)
+        AlarmService.isRinging = false
     }
 
-    private fun resumePausedTimer(remainingMs: Long) {
-        val totalMs = TimerPrefs.getTotalMs(this)
-        val mealType = TimerPrefs.getMealType(this)
-        val label = TimerPrefs.getLabel(this)
-        val endMs = System.currentTimeMillis() + remainingMs
-        TimerPrefs.saveRunningTimer(this, endMs, totalMs, mealType, label)
-        AlarmScheduler.schedule(this, endMs, label)
-        showRunningUi(endMs, totalMs, mealType, label)
-    }
-
-    private fun cancelTimer() {
+    private fun turnOffTimerAndAlarm() {
         countDownTimer?.cancel()
         AlarmScheduler.cancel(this)
+        stopAlarmServiceOnly()
         TimerPrefs.clearTimer(this)
-        stopService(Intent(this, AlarmService::class.java))
         alarmBanner.visibility = View.GONE
         showIdleUi()
     }
 
+    private fun formatHebrewDateTime(ts: Long): String {
+        val fmt = SimpleDateFormat("EEEE, dd.MM.yyyy בשעה HH:mm", Locale("he", "IL"))
+        return fmt.format(Date(ts))
+    }
+
     private fun showRunningUi(endMs: Long, totalMs: Long, mealType: String, label: String) {
         countDownTimer?.cancel()
+        alarmBanner.visibility = View.GONE
+        btnTurnOffTimer.visibility = View.VISIBLE
+
         val dialColor = when (mealType) {
             "chicken" -> "#F59E0B"
             "beef" -> "#F43F5E"
@@ -277,14 +294,8 @@ class MainActivity : AppCompatActivity() {
         tvMealSub.text = "ממתין — $label"
         tvSubtitle.text = "הספירה פעילה ברקע גם כשהאפליקציה סגורה"
 
-        val fmt = SimpleDateFormat("EEEE, dd.MM.yyyy בשעה HH:mm", Locale("he", "IL"))
-        tvFinishTime.text = fmt.format(Date(endMs))
+        tvFinishTime.text = formatHebrewDateTime(endMs)
         tvFinishTime.setTextColor(Color.parseColor("#FCD34D"))
-
-        btnPauseResume.isEnabled = true
-        btnPauseResume.text = "השהה"
-        btnPauseResume.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#D97706"))
-        btnPauseResume.setTextColor(Color.WHITE)
 
         val safeTotal = totalMs.coerceAtLeast(1L)
         val remaining = (endMs - System.currentTimeMillis()).coerceAtLeast(0L)
@@ -300,52 +311,36 @@ class MainActivity : AppCompatActivity() {
             }
 
             override fun onFinish() {
-                showDoneUi()
+                showDoneUi(endMs, label)
             }
         }.start()
     }
 
-    private fun showPausedUi(remainingMs: Long, totalMs: Long, label: String) {
+    private fun showDoneUi(endMs: Long, label: String) {
         countDownTimer?.cancel()
-        val totalSec = remainingMs / 1000L
-        val hrs = totalSec / 3600L
-        val mins = (totalSec % 3600L) / 60L
-        val secs = totalSec % 60L
-
-        tvStatusPill.text = "מושהה (בשרי)"
-        tvStatusPill.setTextColor(Color.parseColor("#FCD34D"))
-        tvCountdown.text = String.format(Locale.US, "%02d:%02d:%02d", hrs, mins, secs)
-        tvMealSub.text = "מושהה — $label"
-        tvFinishTime.text = "מושהה (המשך כדי לחשב שעת סיום)"
-        tvFinishTime.setTextColor(Color.parseColor("#CBD5E1"))
-
-        val safeTotal = totalMs.coerceAtLeast(1L)
-        clockDial.setDialState(remainingMs.toFloat() / safeTotal.toFloat(), "#F59E0B")
-
-        btnPauseResume.isEnabled = true
-        btnPauseResume.text = "המשך ספירה"
-        btnPauseResume.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#4F46E5"))
-        btnPauseResume.setTextColor(Color.WHITE)
-    }
-
-    private fun showDoneUi() {
         tvCountdown.text = "00:00:00"
         tvStatusPill.text = "מותר חלבי!"
         tvStatusPill.setTextColor(Color.parseColor("#6EE7B7"))
-        tvMealSub.text = "הזמן הסתיים"
-        tvFinishTime.text = "הסתיים כעת — מותר חלבי!"
+        tvMealSub.text = "סיימת להמתין — $label"
+        tvSubtitle.text = "השעון צלצל — לחץ על עצור צלצול"
+        tvAlarmEcho.text = "סיימת להמתין אחרי $label"
+
+        tvFinishTime.text = if (endMs > 0L) {
+            "הסתיים ב-${formatHebrewDateTime(endMs)}"
+        } else {
+            "הסתיים כעת — מותר חלבי!"
+        }
         tvFinishTime.setTextColor(Color.parseColor("#6EE7B7"))
+
         clockDial.setDialState(1f, "#10B981")
         alarmBanner.visibility = View.VISIBLE
-
-        btnPauseResume.isEnabled = false
-        btnPauseResume.text = "השהה"
-        btnPauseResume.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#1E293B"))
-        btnPauseResume.setTextColor(Color.parseColor("#64748B"))
+        btnTurnOffTimer.visibility = View.GONE
     }
 
     private fun showIdleUi() {
         countDownTimer?.cancel()
+        alarmBanner.visibility = View.GONE
+        btnTurnOffTimer.visibility = View.GONE
         tvStatusPill.text = "ממתין לבחירה"
         tvStatusPill.setTextColor(Color.parseColor("#CBD5E1"))
         tvCountdown.text = "00:00:00"
@@ -354,11 +349,6 @@ class MainActivity : AppCompatActivity() {
         tvFinishTime.text = "—"
         tvFinishTime.setTextColor(Color.WHITE)
         clockDial.setDialState(0f, "#475569")
-
-        btnPauseResume.isEnabled = false
-        btnPauseResume.text = "השהה"
-        btnPauseResume.backgroundTintList = ColorStateList.valueOf(Color.parseColor("#1E293B"))
-        btnPauseResume.setTextColor(Color.parseColor("#64748B"))
     }
 
     private fun requestNotificationPermissionIfNeeded() {
