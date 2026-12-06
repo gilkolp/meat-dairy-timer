@@ -95,8 +95,7 @@ class MainActivity : AppCompatActivity() {
         countDownTimer?.cancel()
         tvStatusPill.text = "בשרי כרגע — $label"
         val fmt = SimpleDateFormat("EEEE, dd.MM.yyyy בשעה HH:mm", Locale("he", "IL"))
-        tvFinishTime.text = "מותר חלבי ב:
-${fmt.format(Date(endMs))}"
+        tvFinishTime.text = "מותר חלבי ב:\n${fmt.format(Date(endMs))}"
 
         val remaining = (endMs - System.currentTimeMillis()).coerceAtLeast(0L)
         countDownTimer = object : CountDownTimer(remaining, 1000L) {
